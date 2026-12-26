@@ -168,7 +168,14 @@ public class AgentController {
                 ButtonType.YES, ButtonType.NO);
         confirm.setHeaderText(null);
         if (confirm.showAndWait().orElse(ButtonType.NO) == ButtonType.YES) {
-            rentalService.cancel(contract);
+            try {
+                rentalService.cancel(contract);
+            } catch (IllegalStateException e) {
+                contractMessage.setText(e.getMessage());
+            } catch (RuntimeException e) {
+                contractMessage.setText("Could not cancel the contract.");
+                e.printStackTrace();
+            }
             refresh();
         }
     }

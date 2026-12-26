@@ -215,6 +215,56 @@ class RentalIntegrationTest {
     }
 
     @Test
+    void cancellingFromOutdatedScreenIsRefused() {
+        Owner owner = owner("Georgi", "Ivanov");
+        Agent first = agent("Maria", "Petrova");
+        Agent second = agent("Ivan", "Georgiev");
+        Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
+        warehouseService.assignAgent(warehouse, first);
+        warehouseService.assignAgent(warehouse, second);
+        RentalContract request = rental().createRequest(freeWarehouseOf(first), new Tenant("Dimitar", "Stoyanov", "0877"),
+                first, LocalDate.now(), LocalDate.now().plusMonths(1));
+        RentalContract outdated = rental().getContractsOf(first).get(0);
+        rental().confirm(request, second);
+
+        assertThrows(IllegalStateException.class, () -> rental().cancel(outdated));
+
+        assertEquals(ContractStatus.ACTIVE, statusOf(request));
+        assertEquals(WarehouseStatus.RENTED, new WarehouseDao().findById(warehouse.getId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    void cancellingActiveContractFreesWarehouse() {
+        Owner owner = owner("Georgi", "Ivanov");
+        Agent agent = agent("Maria", "Petrova");
+        Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
+        warehouseService.assignAgent(warehouse, agent);
+        RentalContract request = rental().createRequest(freeWarehouseOf(agent), new Tenant("Dimitar", "Stoyanov", "0877"),
+                agent, LocalDate.now(), LocalDate.now().plusMonths(1));
+        rental().confirm(request, agent);
+
+        rental().cancel(rental().getContractsOf(agent).get(0));
+
+        assertEquals(ContractStatus.CANCELLED, statusOf(request));
+        assertEquals(WarehouseStatus.FREE, new WarehouseDao().findById(warehouse.getId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    void cancellingPendingRequestKeepsWarehouseFree() {
+        Owner owner = owner("Georgi", "Ivanov");
+        Agent agent = agent("Maria", "Petrova");
+        Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
+        warehouseService.assignAgent(warehouse, agent);
+        RentalContract request = rental().createRequest(freeWarehouseOf(agent), new Tenant("Dimitar", "Stoyanov", "0877"),
+                agent, LocalDate.now(), LocalDate.now().plusMonths(1));
+
+        rental().cancel(request);
+
+        assertEquals(ContractStatus.CANCELLED, statusOf(request));
+        assertEquals(WarehouseStatus.FREE, new WarehouseDao().findById(warehouse.getId()).orElseThrow().getStatus());
+    }
+
+    @Test
     void ownersAndAgentsSeeOnlyTheirOwnData() {
         Owner ownerA = owner("Georgi", "Ivanov");
         Owner ownerB = owner("Elena", "Dimitrova");
@@ -289,6 +339,10 @@ class RentalIntegrationTest {
 
     private long count(User user, NotificationType type) {
         return notificationService.getFor(user).stream().filter(n -> n.getType() == type).count();
+    }
+
+    private static ContractStatus statusOf(RentalContract contract) {
+        return new RentalContractDao().findById(contract.getId()).orElseThrow().getStatus();
     }
 
     private static List<Long> ids(List<Warehouse> warehouses) {

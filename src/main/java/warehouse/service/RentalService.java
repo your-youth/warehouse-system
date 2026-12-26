@@ -80,12 +80,10 @@ public class RentalService {
     }
 
     public void cancel(RentalContract contract) {
-        boolean wasActive = contract.getStatus() == ContractStatus.ACTIVE;
-        contract.setStatus(ContractStatus.CANCELLED);
-        contractDao.update(contract);
-        if (wasActive) {
-            freeWarehouse(contract.getWarehouse());
+        if (contract.getStatus() != ContractStatus.PENDING && contract.getStatus() != ContractStatus.ACTIVE) {
+            throw new IllegalStateException("Only pending requests and active contracts can be cancelled.");
         }
+        contractDao.cancel(contract.getId(), contract.getStatus());
         log.info("Rental contract id={} cancelled", contract.getId());
     }
 

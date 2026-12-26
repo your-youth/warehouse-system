@@ -166,6 +166,26 @@ public class RentalContractDao extends GenericDao<RentalContract> {
         });
     }
 
+    public RentalContract cancel(Long contractId, ContractStatus expectedStatus) {
+        return inTransaction(session -> {
+            RentalContract contract = session.get(RentalContract.class, contractId);
+            if (contract == null) {
+                throw new IllegalStateException("This contract no longer exists.");
+            }
+            Warehouse warehouse = lockWarehouse(session, contract.getWarehouse().getId());
+            session.refresh(contract);
+            if (contract.getStatus() != expectedStatus) {
+                throw new IllegalStateException("The status has changed to " + contract.getStatus()
+                        + ". Please check the contract again.");
+            }
+            if (contract.getStatus() == ContractStatus.ACTIVE) {
+                warehouse.setStatus(WarehouseStatus.FREE);
+            }
+            contract.setStatus(ContractStatus.CANCELLED);
+            return contract;
+        });
+    }
+
     private Warehouse lockWarehouse(Session session, Long warehouseId) {
         Warehouse warehouse = session.find(Warehouse.class, warehouseId, LockModeType.PESSIMISTIC_WRITE);
         if (warehouse == null) {

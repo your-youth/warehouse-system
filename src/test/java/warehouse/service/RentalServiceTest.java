@@ -18,7 +18,6 @@ import warehouse.model.WarehouseStatus;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,7 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RentalServiceTest {
 
     private FakeContractDao contractDao;
-    private FakeWarehouseDao warehouseDao;
     private RentalService service;
 
     private Owner owner;
@@ -50,8 +48,7 @@ class RentalServiceTest {
 
         contractDao = new FakeContractDao();
         contractDao.assignedAgents = List.of(agent, otherAgent);
-        warehouseDao = new FakeWarehouseDao(warehouse);
-        service = new RentalService(contractDao, new TenantDao(), warehouseDao);
+        service = new RentalService(contractDao, new TenantDao(), new WarehouseDao());
     }
 
     @Test
@@ -122,25 +119,25 @@ class RentalServiceTest {
     }
 
     @Test
-    void cancellingActiveContractFreesWarehouse() {
+    void cancelPassesTheStatusSeenByTheAgent() {
         RentalContract contract = new RentalContract(warehouse, tenant, agent, start, start.plusMonths(1));
-        contract.setStatus(ContractStatus.ACTIVE);
-        warehouse.setStatus(WarehouseStatus.RENTED);
-
         service.cancel(contract);
+        assertEquals(ContractStatus.PENDING, contractDao.cancelExpectedStatus);
 
-        assertEquals(ContractStatus.CANCELLED, contract.getStatus());
-        assertEquals(WarehouseStatus.FREE, warehouseDao.updated.getStatus());
+        contract.setStatus(ContractStatus.ACTIVE);
+        service.cancel(contract);
+        assertEquals(ContractStatus.ACTIVE, contractDao.cancelExpectedStatus);
     }
 
     @Test
-    void cancellingPendingRequestDoesNotTouchWarehouse() {
-        RentalContract request = service.createRequest(warehouse, tenant, agent, start, start.plusMonths(1));
+    void finishedContractsCannotBeCancelled() {
+        RentalContract contract = new RentalContract(warehouse, tenant, agent, start, start.plusMonths(1));
 
-        service.cancel(request);
-
-        assertEquals(ContractStatus.CANCELLED, request.getStatus());
-        assertEquals(null, warehouseDao.updated);
+        for (ContractStatus status : List.of(ContractStatus.EXPIRED, ContractStatus.CANCELLED)) {
+            contract.setStatus(status);
+            assertThrows(IllegalStateException.class, () -> service.cancel(contract));
+        }
+        assertEquals(null, contractDao.cancelExpectedStatus);
     }
 
     private static class FakeContractDao extends RentalContractDao {
@@ -149,6 +146,7 @@ class RentalServiceTest {
         RentalContract savedRequest;
         List<Notification> savedNotifications = new ArrayList<>();
         Notification confirmNotification;
+        ContractStatus cancelExpectedStatus;
 
         @Override
         public boolean isAgentAssigned(Agent agent, Warehouse warehouse) {
@@ -176,28 +174,9 @@ class RentalServiceTest {
         }
 
         @Override
-        public RentalContract update(RentalContract contract) {
-            return contract;
-        }
-    }
-
-    private static class FakeWarehouseDao extends WarehouseDao {
-        private final Warehouse warehouse;
-        Warehouse updated;
-
-        FakeWarehouseDao(Warehouse warehouse) {
-            this.warehouse = warehouse;
-        }
-
-        @Override
-        public Optional<Warehouse> findById(Long id) {
-            return Optional.of(warehouse);
-        }
-
-        @Override
-        public Warehouse update(Warehouse warehouse) {
-            updated = warehouse;
-            return warehouse;
+        public RentalContract cancel(Long contractId, ContractStatus expectedStatus) {
+            cancelExpectedStatus = expectedStatus;
+            return null;
         }
     }
 }

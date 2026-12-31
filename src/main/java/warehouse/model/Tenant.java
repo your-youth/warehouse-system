@@ -61,6 +61,6 @@ public class Tenant {
 
     @Override
     public String toString() {
-        return getFullName();
+        return phone == null || phone.isBlank() ? getFullName() : getFullName() + " (" + phone + ")";
     }
 }

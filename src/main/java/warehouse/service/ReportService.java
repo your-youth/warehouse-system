@@ -14,25 +14,27 @@ import warehouse.model.User;
 import warehouse.model.Warehouse;
 import warehouse.model.WarehouseStatus;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 public class ReportService {
 
     private static final Logger log = LogManager.getLogger(ReportService.class);
 
     public record AgentReport(String agentName, String phone, String email, double fee, double rating,
-                              int contracts, double revenue, double commission) {
+                              int contracts, BigDecimal revenue, BigDecimal commission) {
     }
 
-    public record WarehouseReport(String address, String owner, int contracts, double revenue) {
+    public record WarehouseReport(String address, String owner, int contracts, BigDecimal revenue) {
     }
 
-    public record Summary(int contracts, double revenue, double commission,
+    public record Summary(int contracts, BigDecimal revenue, BigDecimal commission,
                           long totalWarehouses, long rentedWarehouses) {
 
         public double occupancyPercent() {
@@ -45,17 +47,21 @@ public class ReportService {
     private final OwnerDao ownerDao;
     private final TenantDao tenantDao;
     private final RatingService ratingService;
+    private final AuthService authService;
 
     public ReportService(RentalContractDao contractDao, WarehouseDao warehouseDao,
-                         OwnerDao ownerDao, TenantDao tenantDao, RatingService ratingService) {
+                         OwnerDao ownerDao, TenantDao tenantDao, RatingService ratingService,
+                         AuthService authService) {
         this.contractDao = contractDao;
         this.warehouseDao = warehouseDao;
         this.ownerDao = ownerDao;
         this.tenantDao = tenantDao;
         this.ratingService = ratingService;
+        this.authService = authService;
     }
 
-    public List<RentalContract> getContracts(LocalDate from, LocalDate to, User viewer) {
+    public List<RentalContract> getContracts(LocalDate from, LocalDate to) {
+        User viewer = authService.requireUser();
         List<RentalContract> contracts = contractDao.findStartedBetween(from, to);
         if (viewer instanceof Owner owner) {
             contracts.removeIf(c -> !c.getWarehouse().getOwner().getId().equals(owner.getId()));
@@ -65,23 +71,24 @@ public class ReportService {
         return contracts;
     }
 
-    public Summary getSummary(LocalDate from, LocalDate to, User viewer) {
-        List<RentalContract> contracts = getContracts(from, to, viewer);
-        double revenue = contracts.stream().mapToDouble(RentalContract::getTotalPrice).sum();
-        double commission = contracts.stream().mapToDouble(RentalContract::getAgentCommission).sum();
+    public Summary getSummary(LocalDate from, LocalDate to) {
+        User viewer = authService.requireUser();
+        List<RentalContract> contracts = getContracts(from, to);
+        BigDecimal revenue = sum(contracts, RentalContract::getTotalPrice);
+        BigDecimal commission = sum(contracts, RentalContract::getAgentCommission);
 
         List<Warehouse> warehouses = viewer instanceof Owner owner
                 ? warehouseDao.findByOwner(owner)
                 : warehouseDao.findAll();
         long rented = warehouses.stream().filter(w -> w.getStatus() == WarehouseStatus.RENTED).count();
 
-        log.info("Report summary {} to {} for {}", from, to, viewer == null ? "-" : viewer.getUsername());
+        log.info("Report summary {} to {} for {}", from, to, viewer.getUsername());
         return new Summary(contracts.size(), revenue, commission, warehouses.size(), rented);
     }
 
-    public List<AgentReport> getAgentReport(LocalDate from, LocalDate to, User viewer) {
+    public List<AgentReport> getAgentReport(LocalDate from, LocalDate to) {
         Map<Long, List<RentalContract>> byAgent = new LinkedHashMap<>();
-        for (RentalContract c : getContracts(from, to, viewer)) {
+        for (RentalContract c : getContracts(from, to)) {
             byAgent.computeIfAbsent(c.getAgent().getId(), id -> new ArrayList<>()).add(c);
         }
 
@@ -95,16 +102,16 @@ public class ReportService {
                     agent.getFee(),
                     ratingService.getAverageRating(agent),
                     list.size(),
-                    list.stream().mapToDouble(RentalContract::getTotalPrice).sum(),
-                    list.stream().mapToDouble(RentalContract::getAgentCommission).sum()));
+                    sum(list, RentalContract::getTotalPrice),
+                    sum(list, RentalContract::getAgentCommission)));
         }
-        result.sort(Comparator.comparingDouble(AgentReport::revenue).reversed());
+        result.sort(Comparator.comparing(AgentReport::revenue).reversed());
         return result;
     }
 
-    public List<WarehouseReport> getWarehouseReport(LocalDate from, LocalDate to, User viewer) {
+    public List<WarehouseReport> getWarehouseReport(LocalDate from, LocalDate to) {
         Map<Long, List<RentalContract>> byWarehouse = new LinkedHashMap<>();
-        for (RentalContract c : getContracts(from, to, viewer)) {
+        for (RentalContract c : getContracts(from, to)) {
             byWarehouse.computeIfAbsent(c.getWarehouse().getId(), id -> new ArrayList<>()).add(c);
         }
 
@@ -115,13 +122,14 @@ public class ReportService {
                     w.getAddress(),
                     w.getOwner().getFullName(),
                     list.size(),
-                    list.stream().mapToDouble(RentalContract::getTotalPrice).sum()));
+                    sum(list, RentalContract::getTotalPrice)));
         }
-        result.sort(Comparator.comparingDouble(WarehouseReport::revenue).reversed());
+        result.sort(Comparator.comparing(WarehouseReport::revenue).reversed());
         return result;
     }
 
-    public List<Warehouse> getAvailableWarehouses(User viewer) {
+    public List<Warehouse> getAvailableWarehouses() {
+        User viewer = authService.requireUser();
         List<Warehouse> warehouses;
         if (viewer instanceof Owner owner) {
             warehouses = new ArrayList<>(warehouseDao.findByOwner(owner));
@@ -133,7 +141,8 @@ public class ReportService {
         return warehouses;
     }
 
-    public List<Tenant> getTenantsFor(User viewer) {
+    public List<Tenant> getTenants() {
+        User viewer = authService.requireUser();
         List<Tenant> tenants = new ArrayList<>(viewer instanceof Owner owner
                 ? contractDao.findTenantsOfOwner(owner)
                 : tenantDao.findAll());
@@ -141,28 +150,41 @@ public class ReportService {
         return tenants;
     }
 
-    public List<RentalContract> getTenantHistory(Tenant tenant, User viewer) {
+    public List<RentalContract> getTenantHistory(Tenant tenant) {
+        User viewer = authService.requireUser();
         List<RentalContract> history = new ArrayList<>(contractDao.findByTenant(tenant));
         if (viewer instanceof Owner owner) {
             history.removeIf(c -> !c.getWarehouse().getOwner().getId().equals(owner.getId()));
         }
         log.info("Tenant history for {} requested by {}", tenant.getFullName(),
-                viewer == null ? "-" : viewer.getUsername());
+                viewer.getUsername());
         return history;
     }
 
     public List<Warehouse> getWarehousesOf(Owner owner) {
+        if (authService.requireUser() instanceof Owner viewer && !viewer.getId().equals(owner.getId())) {
+            throw new IllegalStateException("Owners can see only their own warehouses.");
+        }
         List<Warehouse> warehouses = new ArrayList<>(warehouseDao.findByOwner(owner));
         warehouses.sort(Comparator.comparing(Warehouse::getAddress));
         return warehouses;
     }
 
-    public List<Owner> getOwnersFor(User viewer) {
+    public List<Owner> getOwners() {
+        User viewer = authService.requireUser();
         if (viewer instanceof Owner owner) {
             return List.of(owner);
         }
         List<Owner> owners = new ArrayList<>(ownerDao.findAll());
         owners.sort(Comparator.comparing(Owner::getFullName));
         return owners;
+    }
+
+    private BigDecimal sum(List<RentalContract> contracts, Function<RentalContract, BigDecimal> amount) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (RentalContract contract : contracts) {
+            total = total.add(amount.apply(contract));
+        }
+        return total;
     }
 }

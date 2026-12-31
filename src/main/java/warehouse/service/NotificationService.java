@@ -20,10 +20,13 @@ public class NotificationService {
 
     private final NotificationDao notificationDao;
     private final RentalContractDao contractDao;
+    private final AuthService authService;
 
-    public NotificationService(NotificationDao notificationDao, RentalContractDao contractDao) {
+    public NotificationService(NotificationDao notificationDao, RentalContractDao contractDao,
+                               AuthService authService) {
         this.notificationDao = notificationDao;
         this.contractDao = contractDao;
+        this.authService = authService;
     }
 
     public void send(User recipient, NotificationType type, String message, RentalContract contract) {
@@ -31,15 +34,16 @@ public class NotificationService {
         log.info("Notification {} sent to {}", type, recipient.getUsername());
     }
 
-    public List<Notification> getFor(User user) {
-        return notificationDao.findByRecipient(user);
+    public List<Notification> getMyNotifications() {
+        return notificationDao.findByRecipient(authService.requireUser());
     }
 
-    public long countUnread(User user) {
-        return notificationDao.countUnread(user);
+    public long countUnread() {
+        return notificationDao.countUnread(authService.requireUser());
     }
 
-    public void markAllRead(User user) {
+    public void markAllRead() {
+        User user = authService.requireUser();
         notificationDao.markAllRead(user);
         log.info("All notifications marked as read by {}", user.getUsername());
     }

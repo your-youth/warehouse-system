@@ -9,7 +9,9 @@ import warehouse.util.PasswordUtil;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class AuthServiceTest {
 
@@ -17,28 +19,78 @@ class AuthServiceTest {
 
     @Test
     void correctPasswordLogsIn() {
-        Optional<User> user = service.login("admin", "admin");
+        User user = service.login("admin", "admin");
 
-        assertTrue(user.isPresent());
-        assertEquals(Role.ADMIN, user.get().getRole());
+        assertEquals(Role.ADMIN, user.getRole());
+        assertSame(user, service.getCurrentUser());
     }
 
     @Test
     void wrongPasswordIsRejected() {
-        assertTrue(service.login("admin", "wrong").isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> service.login("admin", "wrong"));
+        assertNull(service.getCurrentUser());
     }
 
     @Test
     void unknownUserIsRejected() {
-        assertTrue(service.login("nobody", "admin").isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> service.login("nobody", "admin"));
+    }
+
+    @Test
+    void logoutForgetsTheUser() {
+        service.login("admin", "admin");
+        service.logout();
+
+        assertThrows(IllegalStateException.class, service::requireUser);
+    }
+
+    @Test
+    void rolesAreChecked() {
+        service.login("admin", "admin");
+
+        assertEquals("admin", service.requireAdmin().getUsername());
+        assertThrows(IllegalStateException.class, service::requireOwner);
+        assertThrows(IllegalStateException.class, service::requireAgent);
+    }
+
+    @Test
+    void changedPasswordWorksAtTheNextLogin() {
+        service.login("admin", "admin");
+        service.changePassword("admin", "new password");
+        service.logout();
+
+        assertThrows(IllegalArgumentException.class, () -> service.login("admin", "admin"));
+        assertEquals("admin", service.login("admin", "new password").getUsername());
+    }
+
+    @Test
+    void passwordIsNotChangedWithoutTheOldOne() {
+        service.login("admin", "admin");
+
+        assertThrows(IllegalArgumentException.class, () -> service.changePassword("wrong", "new password"));
+        assertThrows(IllegalArgumentException.class, () -> service.changePassword("admin", "123"));
     }
 
     private static class FakeUserDao extends UserDao {
-        private final User admin = new User("admin", PasswordUtil.hash("admin"), Role.ADMIN);
+        private final User admin = TestData.withId(new User("admin", PasswordUtil.hash("admin"), Role.ADMIN), 1);
+
+        FakeUserDao() {
+            super(null);
+        }
 
         @Override
         public Optional<User> findByUsername(String username) {
             return "admin".equals(username) ? Optional.of(admin) : Optional.empty();
+        }
+
+        @Override
+        public Optional<User> findById(Long id) {
+            return Optional.of(admin);
+        }
+
+        @Override
+        public void updatePassword(Long userId, String passwordHash) {
+            admin.setPassword(passwordHash);
         }
     }
 }

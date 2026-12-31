@@ -3,6 +3,7 @@ package warehouse.model;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -17,7 +18,7 @@ class RentalContractTest {
     void setUp() {
         Owner owner = new Owner("owner", "hash", "Georgi", "Ivanov");
         warehouse = new Warehouse("bul. Vitosha 45, Sofia", 250, owner);
-        warehouse.setPricePerMonth(2000);
+        warehouse.setPricePerMonth(BigDecimal.valueOf(2000));
         agent = new Agent("agent", "hash", "Maria", "Petrova", 10);
         tenant = new Tenant("Dimitar", "Stoyanov", "0877");
     }
@@ -28,7 +29,7 @@ class RentalContractTest {
         RentalContract contract = new RentalContract(warehouse, tenant, agent, start, start.plusMonths(6));
 
         assertEquals(6, contract.getMonths());
-        assertEquals(12000, contract.getTotalPrice());
+        assertEquals(new BigDecimal("12000.00"), contract.getTotalPrice());
     }
 
     @Test
@@ -36,7 +37,7 @@ class RentalContractTest {
         LocalDate start = LocalDate.of(2026, 1, 1);
         RentalContract contract = new RentalContract(warehouse, tenant, agent, start, start.plusMonths(3));
 
-        assertEquals(600, contract.getAgentCommission());
+        assertEquals(new BigDecimal("600.00"), contract.getAgentCommission());
     }
 
     @Test
@@ -45,17 +46,17 @@ class RentalContractTest {
         RentalContract contract = new RentalContract(warehouse, tenant, agent, start, start.plusDays(5));
 
         assertEquals(1, contract.getMonths());
-        assertEquals(2000, contract.getTotalPrice());
+        assertEquals(new BigDecimal("2000.00"), contract.getTotalPrice());
     }
 
     @Test
     void priceIsCopiedWhenContractIsCreated() {
         LocalDate start = LocalDate.of(2026, 1, 1);
         RentalContract contract = new RentalContract(warehouse, tenant, agent, start, start.plusMonths(2));
-        warehouse.setPricePerMonth(5000);
+        warehouse.setPricePerMonth(BigDecimal.valueOf(5000));
 
-        assertEquals(2000, contract.getPricePerMonth());
-        assertEquals(4000, contract.getTotalPrice());
+        assertEquals(BigDecimal.valueOf(2000), contract.getPricePerMonth());
+        assertEquals(new BigDecimal("4000.00"), contract.getTotalPrice());
     }
 
     @Test

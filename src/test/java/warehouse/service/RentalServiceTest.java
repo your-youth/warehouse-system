@@ -3,8 +3,6 @@ package warehouse.service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import warehouse.dao.RentalContractDao;
-import warehouse.dao.TenantDao;
-import warehouse.dao.WarehouseDao;
 import warehouse.model.Agent;
 import warehouse.model.ContractStatus;
 import warehouse.model.Notification;
@@ -48,45 +46,45 @@ class RentalServiceTest {
 
         contractDao = new FakeContractDao();
         contractDao.assignedAgents = List.of(agent, otherAgent);
-        service = new RentalService(contractDao, new TenantDao(), new WarehouseDao());
+        service = serviceOf(agent);
     }
 
     @Test
     void rejectsMissingDates() {
         assertThrows(IllegalArgumentException.class,
-                () -> service.createRequest(warehouse, tenant, agent, null, start.plusMonths(1)));
+                () -> service.createRequest(warehouse, tenant, null, start.plusMonths(1)));
     }
 
     @Test
     void rejectsEndDateBeforeStartDate() {
         assertThrows(IllegalArgumentException.class,
-                () -> service.createRequest(warehouse, tenant, agent, start, start.minusDays(1)));
+                () -> service.createRequest(warehouse, tenant, start, start.minusDays(1)));
     }
 
     @Test
     void rejectsStartDateInThePast() {
         LocalDate yesterday = LocalDate.now().minusDays(1);
         assertThrows(IllegalArgumentException.class,
-                () -> service.createRequest(warehouse, tenant, agent, yesterday, yesterday.plusMonths(1)));
+                () -> service.createRequest(warehouse, tenant, yesterday, yesterday.plusMonths(1)));
     }
 
     @Test
     void rejectsWarehouseThatIsAlreadyRented() {
         warehouse.setStatus(WarehouseStatus.RENTED);
         assertThrows(IllegalStateException.class,
-                () -> service.createRequest(warehouse, tenant, agent, start, start.plusMonths(1)));
+                () -> service.createRequest(warehouse, tenant, start, start.plusMonths(1)));
     }
 
     @Test
     void rejectsAgentNotAssignedToWarehouse() {
         contractDao.agentAssigned = false;
         assertThrows(IllegalStateException.class,
-                () -> service.createRequest(warehouse, tenant, agent, start, start.plusMonths(1)));
+                () -> service.createRequest(warehouse, tenant, start, start.plusMonths(1)));
     }
 
     @Test
     void newRequestIsPendingAndNotifiesEveryAssignedAgent() {
-        RentalContract request = service.createRequest(warehouse, tenant, agent, start, start.plusMonths(3));
+        RentalContract request = service.createRequest(warehouse, tenant, start, start.plusMonths(3));
 
         assertEquals(ContractStatus.PENDING, request.getStatus());
         assertSame(request, contractDao.savedRequest);
@@ -100,9 +98,9 @@ class RentalServiceTest {
 
     @Test
     void confirmingRequestRentsWarehouseAndNotifiesOwner() {
-        RentalContract request = service.createRequest(warehouse, tenant, agent, start, start.plusMonths(3));
+        RentalContract request = service.createRequest(warehouse, tenant, start, start.plusMonths(3));
 
-        RentalContract contract = service.confirm(request, otherAgent);
+        RentalContract contract = serviceOf(otherAgent).confirm(request);
 
         assertEquals(ContractStatus.ACTIVE, contract.getStatus());
         assertEquals(WarehouseStatus.RENTED, warehouse.getStatus());
@@ -112,10 +110,10 @@ class RentalServiceTest {
 
     @Test
     void onlyPendingRequestsCanBeConfirmed() {
-        RentalContract request = service.createRequest(warehouse, tenant, agent, start, start.plusMonths(3));
+        RentalContract request = service.createRequest(warehouse, tenant, start, start.plusMonths(3));
         request.setStatus(ContractStatus.ACTIVE);
 
-        assertThrows(IllegalStateException.class, () -> service.confirm(request, agent));
+        assertThrows(IllegalStateException.class, () -> service.confirm(request));
     }
 
     @Test
@@ -140,13 +138,51 @@ class RentalServiceTest {
         assertEquals(null, contractDao.cancelExpectedStatus);
     }
 
+    @Test
+    void ownerCannotCreateRequests() {
+        RentalService asOwner = new RentalService(contractDao, null, TestData.loggedIn(owner));
+
+        assertThrows(IllegalStateException.class,
+                () -> asOwner.createRequest(warehouse, tenant, start, start.plusMonths(1)));
+    }
+
+    @Test
+    void everyFinishedContractIsExpired() {
+        RentalContract contract = new RentalContract(warehouse, tenant, agent, start.minusMonths(2), start.minusDays(5));
+        contractDao.finished = List.of(TestData.withId(contract, 100));
+
+        service.expireFinishedContracts();
+
+        assertEquals(List.of(100L), contractDao.expiredIds);
+    }
+
+    private RentalService serviceOf(Agent user) {
+        return new RentalService(contractDao, null, TestData.loggedIn(user));
+    }
+
     private static class FakeContractDao extends RentalContractDao {
+        FakeContractDao() {
+            super(null);
+        }
+
         boolean agentAssigned = true;
         List<Agent> assignedAgents = new ArrayList<>();
         RentalContract savedRequest;
         List<Notification> savedNotifications = new ArrayList<>();
         Notification confirmNotification;
         ContractStatus cancelExpectedStatus;
+        List<RentalContract> finished = List.of();
+        List<Long> expiredIds = new ArrayList<>();
+
+        @Override
+        public List<RentalContract> findActiveEndingBefore(LocalDate date) {
+            return finished;
+        }
+
+        @Override
+        public boolean expire(Long contractId) {
+            return expiredIds.add(contractId);
+        }
 
         @Override
         public boolean isAgentAssigned(Agent agent, Warehouse warehouse) {

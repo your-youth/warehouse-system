@@ -4,7 +4,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import warehouse.dao.RentalContractDao;
 import warehouse.dao.TenantDao;
-import warehouse.dao.WarehouseDao;
 import warehouse.model.Agent;
 import warehouse.model.ContractStatus;
 import warehouse.model.Notification;
@@ -23,16 +22,17 @@ public class RentalService {
 
     private final RentalContractDao contractDao;
     private final TenantDao tenantDao;
-    private final WarehouseDao warehouseDao;
+    private final AuthService authService;
 
-    public RentalService(RentalContractDao contractDao, TenantDao tenantDao, WarehouseDao warehouseDao) {
+    public RentalService(RentalContractDao contractDao, TenantDao tenantDao, AuthService authService) {
         this.contractDao = contractDao;
         this.tenantDao = tenantDao;
-        this.warehouseDao = warehouseDao;
+        this.authService = authService;
     }
 
-    public RentalContract createRequest(Warehouse warehouse, Tenant tenant, Agent agent,
+    public RentalContract createRequest(Warehouse warehouse, Tenant tenant,
                                         LocalDate startDate, LocalDate endDate) {
+        Agent agent = authService.requireAgent();
         if (startDate == null || endDate == null) {
             throw new IllegalArgumentException("Please choose the start and end dates.");
         }
@@ -62,7 +62,8 @@ public class RentalService {
         return contract;
     }
 
-    public RentalContract confirm(RentalContract request, Agent agent) {
+    public RentalContract confirm(RentalContract request) {
+        Agent agent = authService.requireAgent();
         if (request.getStatus() != ContractStatus.PENDING) {
             throw new IllegalStateException("Only a pending request can be confirmed.");
         }
@@ -80,6 +81,7 @@ public class RentalService {
     }
 
     public void cancel(RentalContract contract) {
+        authService.requireAgent();
         if (contract.getStatus() != ContractStatus.PENDING && contract.getStatus() != ContractStatus.ACTIVE) {
             throw new IllegalStateException("Only pending requests and active contracts can be cancelled.");
         }
@@ -87,30 +89,30 @@ public class RentalService {
         log.info("Rental contract id={} cancelled", contract.getId());
     }
 
+    // Contracts whose last day has passed: the contract becomes EXPIRED and the warehouse is free again
     public void expireFinishedContracts() {
         for (RentalContract contract : contractDao.findActiveEndingBefore(LocalDate.now().minusDays(1))) {
-            contract.setStatus(ContractStatus.EXPIRED);
-            contractDao.update(contract);
-            freeWarehouse(contract.getWarehouse());
-            log.info("Rental contract id={} expired", contract.getId());
+            if (contractDao.expire(contract.getId())) {
+                log.info("Rental contract id={} expired", contract.getId());
+            }
         }
     }
 
-    public List<RentalContract> getContractsOf(Agent agent) {
-        return contractDao.findForAgent(agent);
+    // A contract that is not saved; the rental form uses it to show the price
+    public RentalContract preview(Warehouse warehouse, LocalDate startDate, LocalDate endDate) {
+        return new RentalContract(warehouse, null, authService.requireAgent(), startDate, endDate);
     }
 
-    public List<Warehouse> getFreeWarehousesOf(Agent agent) {
-        return contractDao.findFreeWarehousesAssignedTo(agent);
+    public List<RentalContract> getMyContracts() {
+        return contractDao.findForAgent(authService.requireAgent());
+    }
+
+    public List<Warehouse> getMyFreeWarehouses() {
+        return contractDao.findFreeWarehousesAssignedTo(authService.requireAgent());
     }
 
     public List<Tenant> searchTenants(String text) {
+        authService.requireAgent();
         return text == null || text.isBlank() ? tenantDao.findAll() : tenantDao.search(text.trim());
-    }
-
-    private void freeWarehouse(Warehouse warehouse) {
-        Warehouse current = warehouseDao.findById(warehouse.getId()).orElse(warehouse);
-        current.setStatus(WarehouseStatus.FREE);
-        warehouseDao.update(current);
     }
 }

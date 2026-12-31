@@ -8,11 +8,8 @@ import javafx.scene.control.DatePicker;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.GridPane;
-import javafx.stage.Stage;
-import warehouse.dao.RentalContractDao;
-import warehouse.dao.TenantDao;
-import warehouse.dao.WarehouseDao;
-import warehouse.model.Agent;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import warehouse.model.RentalContract;
 import warehouse.model.Tenant;
 import warehouse.model.Warehouse;
@@ -20,7 +17,11 @@ import warehouse.service.RentalService;
 
 import java.time.LocalDate;
 
+import static warehouse.controller.FormHelper.money;
+
 public class RentalFormController {
+
+    private static final Logger log = LogManager.getLogger(RentalFormController.class);
 
     @FXML private Label warehouseLabel;
     @FXML private Label warehouseDetailsLabel;
@@ -39,19 +40,21 @@ public class RentalFormController {
     @FXML private Label totalDetailsLabel;
     @FXML private Label errorLabel;
 
-    private final RentalService rentalService =
-            new RentalService(new RentalContractDao(), new TenantDao(), new WarehouseDao());
+    private final RentalService rentalService;
     private Warehouse warehouse;
-    private Agent agent;
 
-    public void init(Warehouse warehouse, Agent agent) {
+    public RentalFormController(RentalService rentalService) {
+        this.rentalService = rentalService;
+    }
+
+    // ViewManager calls this before the window is shown
+    public void init(Warehouse warehouse) {
         this.warehouse = warehouse;
-        this.agent = agent;
 
         warehouseLabel.setText(warehouse.getAddress());
         warehouseDetailsLabel.setText(warehouse.getArea() + " m²  ·  "
                 + (warehouse.getClimateCondition() == null ? "-" : warehouse.getClimateCondition()) + "  ·  "
-                + AgentController.money(warehouse.getPricePerMonth()) + " per month  ·  owner: "
+                + money(warehouse.getPricePerMonth()) + " per month  ·  owner: "
                 + warehouse.getOwner().getFullName());
 
         startDatePicker.setValue(LocalDate.now());
@@ -96,12 +99,12 @@ public class RentalFormController {
         }
 
         try {
-            RentalContract contract = rentalService.createRequest(warehouse, tenant, agent,
+            RentalContract contract = rentalService.createRequest(warehouse, tenant,
                     startDatePicker.getValue(), endDatePicker.getValue());
 
             Alert done = new Alert(Alert.AlertType.INFORMATION,
-                    "Rental request created.\nTotal: " + AgentController.money(contract.getTotalPrice())
-                            + "\nYour commission: " + AgentController.money(contract.getAgentCommission())
+                    "Rental request created.\nTotal: " + money(contract.getTotalPrice())
+                            + "\nYour commission: " + money(contract.getAgentCommission())
                             + "\n\nConfirm it in \"My contracts\" to rent the warehouse.");
             done.setHeaderText(null);
             done.showAndWait();
@@ -109,8 +112,8 @@ public class RentalFormController {
         } catch (IllegalArgumentException | IllegalStateException e) {
             showError(e.getMessage());
         } catch (RuntimeException e) {
+            log.error("Could not save the rental request", e);
             showError("Could not save the contract.");
-            e.printStackTrace();
         }
     }
 
@@ -123,8 +126,8 @@ public class RentalFormController {
         try {
             tenantCombo.getItems().setAll(rentalService.searchTenants(text));
         } catch (RuntimeException e) {
+            log.error("Could not load tenants", e);
             showError("Could not load tenants.");
-            e.printStackTrace();
         }
     }
 
@@ -136,15 +139,15 @@ public class RentalFormController {
             totalDetailsLabel.setText("Choose a valid period");
             return;
         }
-        RentalContract preview = new RentalContract(warehouse, null, agent, start, end);
-        totalLabel.setText(AgentController.money(preview.getTotalPrice()));
+        RentalContract preview = rentalService.preview(warehouse, start, end);
+        totalLabel.setText(money(preview.getTotalPrice()));
         totalDetailsLabel.setText(preview.getMonths() + " month(s) × "
-                + AgentController.money(preview.getPricePerMonth())
-                + "  ·  your commission: " + AgentController.money(preview.getAgentCommission()));
+                + money(preview.getPricePerMonth())
+                + "  ·  your commission: " + money(preview.getAgentCommission()));
     }
 
     private void close() {
-        ((Stage) warehouseLabel.getScene().getWindow()).close();
+        warehouseLabel.getScene().getWindow().hide();
     }
 
     private static String blankToNull(String text) {

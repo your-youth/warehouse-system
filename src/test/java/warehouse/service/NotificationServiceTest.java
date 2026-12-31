@@ -43,7 +43,7 @@ class NotificationServiceTest {
         notificationDao = new FakeNotificationDao();
         contractDao = new FakeContractDao();
         contractDao.endingSoon = List.of(contract);
-        service = new NotificationService(notificationDao, contractDao);
+        service = new NotificationService(notificationDao, contractDao, TestData.loggedIn(agent));
     }
 
     @Test
@@ -73,6 +73,10 @@ class NotificationServiceTest {
     }
 
     private static class FakeNotificationDao extends NotificationDao {
+        FakeNotificationDao() {
+            super(null);
+        }
+
         final List<Notification> saved = new ArrayList<>();
 
         @Override
@@ -88,6 +92,10 @@ class NotificationServiceTest {
     }
 
     private static class FakeContractDao extends RentalContractDao {
+        FakeContractDao() {
+            super(null);
+        }
+
         List<RentalContract> endingSoon = List.of();
 
         @Override

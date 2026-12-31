@@ -1,6 +1,7 @@
 package warehouse.integration;
 
 import org.hibernate.Session;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +20,7 @@ import warehouse.model.ContractStatus;
 import warehouse.model.NotificationType;
 import warehouse.model.Owner;
 import warehouse.model.RentalContract;
+import warehouse.model.Role;
 import warehouse.model.Tenant;
 import warehouse.model.User;
 import warehouse.model.Warehouse;
@@ -32,12 +34,13 @@ import warehouse.service.ReportService;
 import warehouse.service.UserService;
 import warehouse.service.WarehouseService;
 import warehouse.util.HibernateUtil;
+import warehouse.util.PasswordUtil;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -52,46 +55,45 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class RentalIntegrationTest {
 
-    private static boolean databaseAvailable;
+    private static final String PASSWORD = "test1234";
+
+    private static SessionFactory sessionFactory;
 
     private final Set<Long> userIds = new LinkedHashSet<>();
     private final Set<Long> warehouseIds = new LinkedHashSet<>();
 
     private UserService userService;
-    private WarehouseService warehouseService;
-    private NotificationService notificationService;
-    private ReportService reportService;
     private String suffix;
 
     @BeforeAll
     static void connect() {
         try {
-            HibernateUtil.getSessionFactory();
-            databaseAvailable = true;
+            sessionFactory = HibernateUtil.getSessionFactory();
         } catch (RuntimeException e) {
-            databaseAvailable = false;
+            sessionFactory = null;
         }
     }
 
     @BeforeEach
     void setUp() {
-        assumeTrue(databaseAvailable, "PostgreSQL is not reachable, integration tests skipped");
+        assumeTrue(sessionFactory != null, "PostgreSQL is not reachable, integration tests skipped");
         suffix = "it" + System.nanoTime();
-        userService = new UserService(new UserDao(), new OwnerDao(), new AgentDao());
-        warehouseService = new WarehouseService(new WarehouseDao());
-        notificationService = new NotificationService(new NotificationDao(), new RentalContractDao());
-        reportService = new ReportService(new RentalContractDao(), new WarehouseDao(), new OwnerDao(),
-                new TenantDao(), new RatingService(new RatingDao()));
+
+        UserDao userDao = new UserDao(sessionFactory);
+        User admin = new User("admin" + suffix, PasswordUtil.hash(PASSWORD), Role.ADMIN);
+        userDao.save(admin);
+        userIds.add(admin.getId());
+        userService = new UserService(userDao, new OwnerDao(sessionFactory), new AgentDao(sessionFactory), loginAs(admin));
     }
 
     @AfterEach
     void cleanUp() {
-        if (!databaseAvailable || userIds.isEmpty()) {
+        if (sessionFactory == null || userIds.isEmpty()) {
             return;
         }
         String users = join(userIds);
         String warehouses = warehouseIds.isEmpty() ? "-1" : join(warehouseIds);
-        try (Session session = HibernateUtil.getSessionFactory().openSession()) {
+        try (Session session = sessionFactory.openSession()) {
             var tx = session.beginTransaction();
             for (String sql : List.of(
                     "delete from notifications where recipient_id in (" + users + ")",
@@ -115,14 +117,11 @@ class RentalIntegrationTest {
     void createdUsersCanLogInWithTheirRole() {
         Owner owner = owner("Georgi", "Ivanov");
         Agent agent = agent("Maria", "Petrova");
-        AuthService auth = new AuthService(new UserDao());
+        AuthService auth = new AuthService(new UserDao(sessionFactory));
 
-        Optional<User> ownerLogin = auth.login(owner.getUsername(), "test1234");
-        Optional<User> agentLogin = auth.login(agent.getUsername(), "test1234");
-
-        assertTrue(ownerLogin.orElseThrow() instanceof Owner);
-        assertTrue(agentLogin.orElseThrow() instanceof Agent);
-        assertTrue(auth.login(owner.getUsername(), "wrong").isEmpty());
+        assertTrue(auth.login(owner.getUsername(), PASSWORD) instanceof Owner);
+        assertTrue(auth.login(agent.getUsername(), PASSWORD) instanceof Agent);
+        assertThrows(IllegalArgumentException.class, () -> auth.login(owner.getUsername(), "wrong"));
     }
 
     @Test
@@ -130,22 +129,22 @@ class RentalIntegrationTest {
         Owner owner = owner("Georgi", "Ivanov");
         Agent agent = agent("Maria", "Petrova");
         Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
-        warehouseService.assignAgent(warehouse, agent);
+        warehouses(owner).assignAgent(warehouse, agent);
 
-        RentalContract request = rental().createRequest(freeWarehouseOf(agent), new Tenant("Dimitar", "Stoyanov", "0877"),
-                agent, LocalDate.now(), LocalDate.now().plusMonths(3));
+        RentalContract request = rental(agent).createRequest(freeWarehouseOf(agent), new Tenant("Dimitar", "Stoyanov", "0877"),
+                LocalDate.now(), LocalDate.now().plusMonths(3));
         assertEquals(ContractStatus.PENDING, request.getStatus());
         assertEquals(1, count(agent, NotificationType.NEW_RENTAL_REQUEST));
 
-        RentalContract contract = rental().confirm(request, agent);
+        RentalContract contract = rental(agent).confirm(request);
         assertEquals(ContractStatus.ACTIVE, contract.getStatus());
-        assertEquals(WarehouseStatus.RENTED, new WarehouseDao().findById(warehouse.getId()).orElseThrow().getStatus());
+        assertEquals(WarehouseStatus.RENTED, new WarehouseDao(sessionFactory).findById(warehouse.getId()).orElseThrow().getStatus());
         assertEquals(1, count(owner, NotificationType.WAREHOUSE_RENTED));
 
-        List<RentalContract> ownerReport = reportService.getContracts(LocalDate.now().withDayOfMonth(1),
-                LocalDate.now().plusDays(1), owner);
+        List<RentalContract> ownerReport = reports(owner).getContracts(LocalDate.now().withDayOfMonth(1),
+                LocalDate.now().plusDays(1));
         assertEquals(1, ownerReport.size());
-        assertEquals(6000, ownerReport.get(0).getTotalPrice());
+        assertEquals(new BigDecimal("6000.00"), ownerReport.get(0).getTotalPrice());
     }
 
     @Test
@@ -154,11 +153,12 @@ class RentalIntegrationTest {
         Agent assigned = agent("Maria", "Petrova");
         Agent other = agent("Ivan", "Georgiev");
         Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
-        warehouseService.assignAgent(warehouse, assigned);
+        warehouses(owner).assignAgent(warehouse, assigned);
         Warehouse free = freeWarehouseOf(assigned);
 
-        assertThrows(IllegalStateException.class, () -> rental().createRequest(free,
-                new Tenant("X", "Y", "1"), other, LocalDate.now(), LocalDate.now().plusMonths(1)));
+        assertThrows(IllegalStateException.class, () -> rental(other).createRequest(free,
+                new Tenant("X", "Y", "1"),
+                LocalDate.now(), LocalDate.now().plusMonths(1)));
     }
 
     @Test
@@ -167,8 +167,8 @@ class RentalIntegrationTest {
         Agent first = agent("Maria", "Petrova");
         Agent second = agent("Ivan", "Georgiev");
         Warehouse warehouse = warehouse(owner, "bul. Slivnitsa 8, Varna", 3000);
-        warehouseService.assignAgent(warehouse, first);
-        warehouseService.assignAgent(warehouse, second);
+        warehouses(owner).assignAgent(warehouse, first);
+        warehouses(owner).assignAgent(warehouse, second);
         Warehouse free = freeWarehouseOf(first);
 
         AtomicInteger created = new AtomicInteger();
@@ -176,8 +176,8 @@ class RentalIntegrationTest {
         runInParallel(8, i -> {
             Agent agent = i % 2 == 0 ? first : second;
             try {
-                rental().createRequest(free, new Tenant("Parallel", "Tenant" + i, "1"), agent,
-                        LocalDate.now().plusDays(1), LocalDate.now().plusMonths(2));
+                rental(agent).createRequest(free, new Tenant("Parallel", "Tenant" + i, "1"),
+                LocalDate.now().plusDays(1), LocalDate.now().plusMonths(2));
                 created.incrementAndGet();
             } catch (IllegalStateException e) {
                 blocked.incrementAndGet();
@@ -194,16 +194,16 @@ class RentalIntegrationTest {
         Agent first = agent("Maria", "Petrova");
         Agent second = agent("Ivan", "Georgiev");
         Warehouse warehouse = warehouse(owner, "bul. Slivnitsa 8, Varna", 3000);
-        warehouseService.assignAgent(warehouse, first);
-        warehouseService.assignAgent(warehouse, second);
-        RentalContract request = rental().createRequest(freeWarehouseOf(first), new Tenant("Dimitar", "Stoyanov", "0877"),
-                first, LocalDate.now(), LocalDate.now().plusMonths(1));
+        warehouses(owner).assignAgent(warehouse, first);
+        warehouses(owner).assignAgent(warehouse, second);
+        RentalContract request = rental(first).createRequest(freeWarehouseOf(first), new Tenant("Dimitar", "Stoyanov", "0877"),
+                LocalDate.now(), LocalDate.now().plusMonths(1));
 
         AtomicInteger confirmed = new AtomicInteger();
         AtomicInteger blocked = new AtomicInteger();
         runInParallel(2, i -> {
             try {
-                rental().confirm(request, i == 0 ? first : second);
+                rental(i == 0 ? first : second).confirm(request);
                 confirmed.incrementAndGet();
             } catch (IllegalStateException e) {
                 blocked.incrementAndGet();
@@ -220,17 +220,17 @@ class RentalIntegrationTest {
         Agent first = agent("Maria", "Petrova");
         Agent second = agent("Ivan", "Georgiev");
         Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
-        warehouseService.assignAgent(warehouse, first);
-        warehouseService.assignAgent(warehouse, second);
-        RentalContract request = rental().createRequest(freeWarehouseOf(first), new Tenant("Dimitar", "Stoyanov", "0877"),
-                first, LocalDate.now(), LocalDate.now().plusMonths(1));
-        RentalContract outdated = rental().getContractsOf(first).get(0);
-        rental().confirm(request, second);
+        warehouses(owner).assignAgent(warehouse, first);
+        warehouses(owner).assignAgent(warehouse, second);
+        RentalContract request = rental(first).createRequest(freeWarehouseOf(first), new Tenant("Dimitar", "Stoyanov", "0877"),
+                LocalDate.now(), LocalDate.now().plusMonths(1));
+        RentalContract outdated = rental(first).getMyContracts().get(0);
+        rental(second).confirm(request);
 
-        assertThrows(IllegalStateException.class, () -> rental().cancel(outdated));
+        assertThrows(IllegalStateException.class, () -> rental(first).cancel(outdated));
 
         assertEquals(ContractStatus.ACTIVE, statusOf(request));
-        assertEquals(WarehouseStatus.RENTED, new WarehouseDao().findById(warehouse.getId()).orElseThrow().getStatus());
+        assertEquals(WarehouseStatus.RENTED, new WarehouseDao(sessionFactory).findById(warehouse.getId()).orElseThrow().getStatus());
     }
 
     @Test
@@ -238,15 +238,15 @@ class RentalIntegrationTest {
         Owner owner = owner("Georgi", "Ivanov");
         Agent agent = agent("Maria", "Petrova");
         Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
-        warehouseService.assignAgent(warehouse, agent);
-        RentalContract request = rental().createRequest(freeWarehouseOf(agent), new Tenant("Dimitar", "Stoyanov", "0877"),
-                agent, LocalDate.now(), LocalDate.now().plusMonths(1));
-        rental().confirm(request, agent);
+        warehouses(owner).assignAgent(warehouse, agent);
+        RentalContract request = rental(agent).createRequest(freeWarehouseOf(agent), new Tenant("Dimitar", "Stoyanov", "0877"),
+                LocalDate.now(), LocalDate.now().plusMonths(1));
+        rental(agent).confirm(request);
 
-        rental().cancel(rental().getContractsOf(agent).get(0));
+        rental(agent).cancel(rental(agent).getMyContracts().get(0));
 
         assertEquals(ContractStatus.CANCELLED, statusOf(request));
-        assertEquals(WarehouseStatus.FREE, new WarehouseDao().findById(warehouse.getId()).orElseThrow().getStatus());
+        assertEquals(WarehouseStatus.FREE, new WarehouseDao(sessionFactory).findById(warehouse.getId()).orElseThrow().getStatus());
     }
 
     @Test
@@ -254,14 +254,59 @@ class RentalIntegrationTest {
         Owner owner = owner("Georgi", "Ivanov");
         Agent agent = agent("Maria", "Petrova");
         Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
-        warehouseService.assignAgent(warehouse, agent);
-        RentalContract request = rental().createRequest(freeWarehouseOf(agent), new Tenant("Dimitar", "Stoyanov", "0877"),
-                agent, LocalDate.now(), LocalDate.now().plusMonths(1));
+        warehouses(owner).assignAgent(warehouse, agent);
+        RentalContract request = rental(agent).createRequest(freeWarehouseOf(agent), new Tenant("Dimitar", "Stoyanov", "0877"),
+                LocalDate.now(), LocalDate.now().plusMonths(1));
 
-        rental().cancel(request);
+        rental(agent).cancel(request);
 
         assertEquals(ContractStatus.CANCELLED, statusOf(request));
-        assertEquals(WarehouseStatus.FREE, new WarehouseDao().findById(warehouse.getId()).orElseThrow().getStatus());
+        assertEquals(WarehouseStatus.FREE, new WarehouseDao(sessionFactory).findById(warehouse.getId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    void finishedContractExpiresAndFreesWarehouse() {
+        Owner owner = owner("Georgi", "Ivanov");
+        Agent agent = agent("Maria", "Petrova");
+        Warehouse warehouse = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
+        warehouses(owner).assignAgent(warehouse, agent);
+        RentalContract request = rental(agent).createRequest(freeWarehouseOf(agent),
+                new Tenant("Dimitar", "Stoyanov", "0877"), LocalDate.now(), LocalDate.now().plusMonths(1));
+        rental(agent).confirm(request);
+
+        RentalContractDao contractDao = new RentalContractDao(sessionFactory);
+        assertTrue(contractDao.expire(request.getId()));
+
+        assertEquals(ContractStatus.EXPIRED, statusOf(request));
+        assertEquals(1, rental(agent).getMyFreeWarehouses().size());
+        assertTrue(!contractDao.expire(request.getId()));
+    }
+
+    @Test
+    void editingRentedWarehouseKeepsItsStatus() {
+        Owner owner = owner("Georgi", "Ivanov");
+        Agent agent = agent("Maria", "Petrova");
+        Warehouse outdated = warehouse(owner, "bul. Vitosha 45, Sofia", 2000);
+        warehouses(owner).assignAgent(outdated, agent);
+        rental(agent).confirm(rental(agent).createRequest(freeWarehouseOf(agent),
+                new Tenant("Dimitar", "Stoyanov", "0877"), LocalDate.now(), LocalDate.now().plusMonths(1)));
+
+        warehouses(owner).updateWarehouse(outdated, "New address", 300, 7, null, null, null, BigDecimal.TEN);
+
+        Warehouse saved = new WarehouseDao(sessionFactory).findById(outdated.getId()).orElseThrow();
+        assertEquals("New address", saved.getAddress());
+        assertEquals(WarehouseStatus.RENTED, saved.getStatus());
+    }
+
+    @Test
+    void resetPasswordWorksAtTheNextLogin() {
+        Owner owner = owner("Georgi", "Ivanov");
+
+        userService.resetPassword(owner, "other1234");
+
+        AuthService auth = new AuthService(new UserDao(sessionFactory));
+        assertThrows(IllegalArgumentException.class, () -> auth.login(owner.getUsername(), PASSWORD));
+        assertTrue(auth.login(owner.getUsername(), "other1234") instanceof Owner);
     }
 
     @Test
@@ -272,19 +317,19 @@ class RentalIntegrationTest {
         Agent agentB = agent("Ivan", "Georgiev");
         Warehouse sofia = warehouse(ownerA, "bul. Vitosha 45, Sofia", 2000);
         Warehouse varna = warehouse(ownerB, "bul. Slivnitsa 8, Varna", 3000);
-        warehouseService.assignAgent(sofia, agentA);
-        warehouseService.assignAgent(varna, agentB);
+        warehouses(ownerA).assignAgent(sofia, agentA);
+        warehouses(ownerB).assignAgent(varna, agentB);
 
-        RentalContract request = rental().createRequest(freeWarehouseOf(agentA), new Tenant("Dimitar", "Stoyanov", "0877"),
-                agentA, LocalDate.now(), LocalDate.now().plusMonths(2));
-        rental().confirm(request, agentA);
+        RentalContract request = rental(agentA).createRequest(freeWarehouseOf(agentA), new Tenant("Dimitar", "Stoyanov", "0877"),
+                LocalDate.now(), LocalDate.now().plusMonths(2));
+        rental(agentA).confirm(request);
 
-        assertEquals(List.of(sofia.getId()), ids(warehouseService.getWarehousesOf(ownerA)));
-        assertEquals(List.of(varna.getId()), ids(warehouseService.getWarehousesOf(ownerB)));
+        assertEquals(List.of(sofia.getId()), ids(warehouses(ownerA).getMyWarehouses()));
+        assertEquals(List.of(varna.getId()), ids(warehouses(ownerB).getMyWarehouses()));
         assertEquals(0, count(agentB, NotificationType.NEW_RENTAL_REQUEST));
-        assertEquals(0, notificationService.getFor(ownerB).size());
-        assertTrue(rental().getContractsOf(agentB).isEmpty());
-        assertTrue(reportService.getContracts(LocalDate.now().withDayOfMonth(1), LocalDate.now().plusDays(1), ownerB).isEmpty());
+        assertEquals(0, notifications(ownerB).getMyNotifications().size());
+        assertTrue(rental(agentB).getMyContracts().isEmpty());
+        assertTrue(reports(ownerB).getContracts(LocalDate.now().withDayOfMonth(1), LocalDate.now().plusDays(1)).isEmpty());
     }
 
     @Test
@@ -293,56 +338,79 @@ class RentalIntegrationTest {
         Owner ownerB = owner("Elena", "Dimitrova");
         Agent agentA = agent("Maria", "Petrova");
         Agent agentB = agent("Ivan", "Georgiev");
-        warehouseService.assignAgent(warehouse(ownerA, "bul. Vitosha 45, Sofia", 2000), agentA);
-        warehouseService.assignAgent(warehouse(ownerB, "bul. Slivnitsa 8, Varna", 3000), agentB);
+        warehouses(ownerA).assignAgent(warehouse(ownerA, "bul. Vitosha 45, Sofia", 2000), agentA);
+        warehouses(ownerB).assignAgent(warehouse(ownerB, "bul. Slivnitsa 8, Varna", 3000), agentB);
 
         Tenant tenant = new Tenant("Dimitar", "Stoyanov", "0877");
-        rental().confirm(rental().createRequest(freeWarehouseOf(agentA), tenant, agentA,
-                LocalDate.now(), LocalDate.now().plusMonths(1)), agentA);
-        Tenant saved = new TenantDao().findById(tenant.getId()).orElseThrow();
-        rental().confirm(rental().createRequest(freeWarehouseOf(agentB), saved, agentB,
-                LocalDate.now(), LocalDate.now().plusMonths(1)), agentB);
+        rental(agentA).confirm(rental(agentA).createRequest(freeWarehouseOf(agentA), tenant,
+                LocalDate.now(), LocalDate.now().plusMonths(1)));
+        Tenant saved = new TenantDao(sessionFactory).findById(tenant.getId()).orElseThrow();
+        rental(agentB).confirm(rental(agentB).createRequest(freeWarehouseOf(agentB), saved,
+                LocalDate.now(), LocalDate.now().plusMonths(1)));
 
-        assertEquals(2, reportService.getTenantHistory(saved, agentA).size());
-        assertEquals(1, reportService.getTenantHistory(saved, ownerA).size());
+        assertEquals(2, reports(agentA).getTenantHistory(saved).size());
+        assertEquals(1, reports(ownerA).getTenantHistory(saved).size());
     }
 
-    private RentalService rental() {
-        return new RentalService(new RentalContractDao(), new TenantDao(), new WarehouseDao());
+    // Every user has their own AuthService, as if each one worked on a separate computer
+    private AuthService loginAs(User user) {
+        AuthService auth = new AuthService(new UserDao(sessionFactory));
+        auth.login(user.getUsername(), PASSWORD);
+        return auth;
+    }
+
+    private RentalService rental(Agent agent) {
+        return new RentalService(new RentalContractDao(sessionFactory), new TenantDao(sessionFactory), loginAs(agent));
+    }
+
+    private WarehouseService warehouses(Owner owner) {
+        return new WarehouseService(new WarehouseDao(sessionFactory), new AgentDao(sessionFactory), loginAs(owner));
+    }
+
+    private NotificationService notifications(User user) {
+        return new NotificationService(new NotificationDao(sessionFactory), new RentalContractDao(sessionFactory),
+                loginAs(user));
+    }
+
+    private ReportService reports(User user) {
+        AuthService auth = loginAs(user);
+        return new ReportService(new RentalContractDao(sessionFactory), new WarehouseDao(sessionFactory),
+                new OwnerDao(sessionFactory), new TenantDao(sessionFactory),
+                new RatingService(new RatingDao(sessionFactory), auth), auth);
     }
 
     private Owner owner(String firstName, String lastName) {
-        Owner owner = userService.createOwner("owner" + suffix + userIds.size(), "test1234", firstName, lastName, "", "");
+        Owner owner = userService.createOwner("owner" + suffix + userIds.size(), PASSWORD, firstName, lastName, "", "");
         userIds.add(owner.getId());
         return owner;
     }
 
     private Agent agent(String firstName, String lastName) {
-        Agent agent = userService.createAgent("agent" + suffix + userIds.size(), "test1234", firstName, lastName, "", "", 10);
+        Agent agent = userService.createAgent("agent" + suffix + userIds.size(), PASSWORD, firstName, lastName, "", "", 10);
         userIds.add(agent.getId());
         return agent;
     }
 
     private Warehouse warehouse(Owner owner, String address, double price) {
-        Warehouse warehouse = warehouseService.addWarehouse(owner, address, 250, 8, ClimateCondition.NORMAL,
-                "General", WarehouseCategory.A, price);
+        Warehouse warehouse = warehouses(owner).addWarehouse(address, 250, 8, ClimateCondition.NORMAL,
+                "General", WarehouseCategory.A, BigDecimal.valueOf(price));
         warehouseIds.add(warehouse.getId());
         return warehouse;
     }
 
     private Warehouse freeWarehouseOf(Agent agent) {
-        return rental().getFreeWarehousesOf(agent).stream()
+        return rental(agent).getMyFreeWarehouses().stream()
                 .filter(w -> warehouseIds.contains(w.getId()))
                 .findFirst()
                 .orElseThrow();
     }
 
     private long count(User user, NotificationType type) {
-        return notificationService.getFor(user).stream().filter(n -> n.getType() == type).count();
+        return notifications(user).getMyNotifications().stream().filter(n -> n.getType() == type).count();
     }
 
     private static ContractStatus statusOf(RentalContract contract) {
-        return new RentalContractDao().findById(contract.getId()).orElseThrow().getStatus();
+        return new RentalContractDao(sessionFactory).findById(contract.getId()).orElseThrow().getStatus();
     }
 
     private static List<Long> ids(List<Warehouse> warehouses) {

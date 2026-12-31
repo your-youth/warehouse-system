@@ -2,25 +2,26 @@ package warehouse.service;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import warehouse.dao.OwnerDao;
 import warehouse.dao.RatingDao;
 import warehouse.dao.RentalContractDao;
-import warehouse.dao.TenantDao;
 import warehouse.dao.WarehouseDao;
 import warehouse.model.Agent;
 import warehouse.model.ContractStatus;
 import warehouse.model.Owner;
 import warehouse.model.RentalContract;
 import warehouse.model.Tenant;
+import warehouse.model.User;
 import warehouse.model.Warehouse;
 import warehouse.model.WarehouseStatus;
 import warehouse.service.ReportService.AgentReport;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ReportServiceTest {
 
@@ -33,7 +34,8 @@ class ReportServiceTest {
     private Warehouse sofia;
     private Warehouse plovdiv;
     private Tenant tenant;
-    private ReportService service;
+    private FakeContractDao contractDao;
+    private FakeWarehouseDao warehouseDao;
 
     @BeforeEach
     void setUp() {
@@ -52,25 +54,29 @@ class ReportServiceTest {
         first.setStatus(ContractStatus.ACTIVE);
         second.setStatus(ContractStatus.ACTIVE);
 
-        FakeContractDao contractDao = new FakeContractDao(new ArrayList<>(List.of(first, second)));
-        FakeWarehouseDao warehouseDao = new FakeWarehouseDao(List.of(sofia, plovdiv));
-        RatingService ratingService = new RatingService(new FakeRatingDao());
-        service = new ReportService(contractDao, warehouseDao, new OwnerDao(), new TenantDao(), ratingService);
+        contractDao = new FakeContractDao(new ArrayList<>(List.of(first, second)));
+        warehouseDao = new FakeWarehouseDao(List.of(sofia, plovdiv));
+    }
+
+    private ReportService reportsFor(User user) {
+        AuthService auth = TestData.loggedIn(user);
+        return new ReportService(contractDao, warehouseDao, null, null,
+                new RatingService(new FakeRatingDao(), auth), auth);
     }
 
     @Test
     void agentSeesAllAvailableWarehouses() {
-        assertEquals(List.of(plovdiv), service.getAvailableWarehouses(petrova));
+        assertEquals(List.of(plovdiv), reportsFor(petrova).getAvailableWarehouses());
     }
 
     @Test
     void tenantHistoryShowsAllContractsOfTheTenant() {
-        assertEquals(2, service.getTenantHistory(tenant, petrova).size());
+        assertEquals(2, reportsFor(petrova).getTenantHistory(tenant).size());
     }
 
     @Test
     void ownerSeesTenantHistoryOnlyForTheirWarehouses() {
-        List<RentalContract> history = service.getTenantHistory(tenant, ivanov);
+        List<RentalContract> history = reportsFor(ivanov).getTenantHistory(tenant);
 
         assertEquals(1, history.size());
         assertEquals(sofia, history.get(0).getWarehouse());
@@ -78,18 +84,18 @@ class ReportServiceTest {
 
     @Test
     void ownerSeesOnlyContractsForTheirWarehouses() {
-        assertEquals(1, service.getContracts(FROM, TO, ivanov).size());
-        assertEquals(sofia, service.getContracts(FROM, TO, ivanov).get(0).getWarehouse());
+        assertEquals(1, reportsFor(ivanov).getContracts(FROM, TO).size());
+        assertEquals(sofia, reportsFor(ivanov).getContracts(FROM, TO).get(0).getWarehouse());
     }
 
     @Test
     void adminSeesAllContracts() {
-        assertEquals(2, service.getContracts(FROM, TO, null).size());
+        assertEquals(2, reportsFor(TestData.admin()).getContracts(FROM, TO).size());
     }
 
     @Test
     void agentReportHasCuratorDetailsAndRating() {
-        List<AgentReport> report = service.getAgentReport(FROM, TO, petrova);
+        List<AgentReport> report = reportsFor(petrova).getAgentReport(FROM, TO);
 
         assertEquals(1, report.size());
         AgentReport row = report.get(0);
@@ -98,36 +104,42 @@ class ReportServiceTest {
         assertEquals("agent3@example.bg", row.email());
         assertEquals(10, row.fee());
         assertEquals(4.5, row.rating());
-        assertEquals(12000, row.revenue());
-        assertEquals(1200, row.commission());
+        assertEquals(new BigDecimal("12000.00"), row.revenue());
+        assertEquals(new BigDecimal("1200.00"), row.commission());
     }
 
     @Test
     void summaryForOwnerCountsOnlyTheirWarehouses() {
-        ReportService.Summary summary = service.getSummary(FROM, TO, ivanov);
+        ReportService.Summary summary = reportsFor(ivanov).getSummary(FROM, TO);
 
         assertEquals(1, summary.contracts());
-        assertEquals(12000, summary.revenue());
+        assertEquals(new BigDecimal("12000.00"), summary.revenue());
         assertEquals(1, summary.totalWarehouses());
         assertEquals(100, summary.occupancyPercent());
     }
 
     @Test
     void availableWarehousesAreOnlyFreeOnes() {
-        List<Warehouse> available = service.getAvailableWarehouses(null);
+        List<Warehouse> available = reportsFor(TestData.admin()).getAvailableWarehouses();
 
         assertEquals(List.of(plovdiv), available);
     }
 
     @Test
     void ownerReportListsThatOwnersWarehouses() {
-        assertEquals(List.of(plovdiv), service.getWarehousesOf(dimitrov));
+        assertEquals(List.of(plovdiv), reportsFor(TestData.admin()).getWarehousesOf(dimitrov));
+    }
+
+    @Test
+    void ownerCannotOpenWarehousesOfAnotherOwner() {
+        assertThrows(IllegalStateException.class, () -> reportsFor(ivanov).getWarehousesOf(dimitrov));
     }
 
     private static class FakeContractDao extends RentalContractDao {
         private final List<RentalContract> contracts;
 
         FakeContractDao(List<RentalContract> contracts) {
+            super(null);
             this.contracts = contracts;
         }
 
@@ -146,6 +158,7 @@ class ReportServiceTest {
         private final List<Warehouse> warehouses;
 
         FakeWarehouseDao(List<Warehouse> warehouses) {
+            super(null);
             this.warehouses = warehouses;
         }
 
@@ -166,6 +179,10 @@ class ReportServiceTest {
     }
 
     private static class FakeRatingDao extends RatingDao {
+        FakeRatingDao() {
+            super(null);
+        }
+
         @Override
         public double averageForAgent(Agent agent) {
             return 4.5;

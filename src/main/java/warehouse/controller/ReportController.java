@@ -6,24 +6,19 @@ import javafx.scene.control.DatePicker;
 import javafx.scene.control.Label;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
-import javafx.util.StringConverter;
-import warehouse.dao.OwnerDao;
-import warehouse.dao.RatingDao;
-import warehouse.dao.RentalContractDao;
-import warehouse.dao.TenantDao;
-import warehouse.dao.WarehouseDao;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import warehouse.model.Agent;
 import warehouse.model.Owner;
 import warehouse.model.RentalContract;
 import warehouse.model.Tenant;
 import warehouse.model.User;
 import warehouse.model.Warehouse;
-import warehouse.service.RatingService;
+import warehouse.service.AuthService;
 import warehouse.service.ReportService;
 import warehouse.service.ReportService.AgentReport;
 import warehouse.service.ReportService.Summary;
 import warehouse.service.ReportService.WarehouseReport;
-import warehouse.util.UserSession;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -31,10 +26,12 @@ import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import static warehouse.controller.AgentController.column;
-import static warehouse.controller.AgentController.money;
+import static warehouse.controller.FormHelper.column;
+import static warehouse.controller.FormHelper.money;
 
 public class ReportController {
+
+    private static final Logger log = LogManager.getLogger(ReportController.class);
 
     private static final String THIS_MONTH = "This month";
     private static final String LAST_MONTH = "Last month";
@@ -107,8 +104,13 @@ public class ReportController {
     @FXML private TableColumn<RentalContract, String> thTotalColumn;
     @FXML private TableColumn<RentalContract, String> thStatusColumn;
 
-    private final ReportService reportService = new ReportService(new RentalContractDao(), new WarehouseDao(),
-            new OwnerDao(), new TenantDao(), new RatingService(new RatingDao()));
+    private final AuthService authService;
+    private final ReportService reportService;
+
+    public ReportController(AuthService authService, ReportService reportService) {
+        this.authService = authService;
+        this.reportService = reportService;
+    }
 
     @FXML
     private void initialize() {
@@ -149,10 +151,6 @@ public class ReportController {
         column(owPriceColumn, w -> money(w.getPricePerMonth()));
         column(owAgentsColumn, w -> w.getAgents().stream().map(Agent::getFullName).collect(Collectors.joining(", ")));
 
-        ownerCombo.setConverter(new StringConverter<>() {
-            @Override public String toString(Owner o) { return o == null ? "" : o.getFullName(); }
-            @Override public Owner fromString(String s) { return null; }
-        });
         ownerCombo.valueProperty().addListener((obs, old, owner) -> showOwnerWarehouses(owner));
 
         column(thWarehouseColumn, c -> c.getWarehouse().getAddress());
@@ -162,12 +160,6 @@ public class ReportController {
         column(thEndColumn, RentalContract::getEndDate);
         column(thTotalColumn, c -> money(c.getTotalPrice()));
         column(thStatusColumn, RentalContract::getStatus);
-        tenantCombo.setConverter(new StringConverter<>() {
-            @Override public String toString(Tenant t) {
-                return t == null ? "" : t.getFullName() + (t.getPhone() == null ? "" : " (" + t.getPhone() + ")");
-            }
-            @Override public Tenant fromString(String s) { return null; }
-        });
         tenantCombo.valueProperty().addListener((obs, old, tenant) -> showTenantHistory(tenant));
 
         periodCombo.getItems().setAll(THIS_MONTH, LAST_MONTH, THIS_QUARTER, THIS_YEAR, CUSTOM);
@@ -180,10 +172,10 @@ public class ReportController {
     private void showTenantHistory(Tenant tenant) {
         try {
             tenantHistoryTable.getItems().setAll(tenant == null ? List.of()
-                    : reportService.getTenantHistory(tenant, UserSession.getCurrentUser()));
+                    : reportService.getTenantHistory(tenant));
         } catch (RuntimeException e) {
             errorLabel.setText("Could not load the tenant history.");
-            e.printStackTrace();
+            log.error("Could not load the tenant history.", e);
         }
     }
 
@@ -192,7 +184,7 @@ public class ReportController {
             ownerWarehouseTable.getItems().setAll(owner == null ? List.of() : reportService.getWarehousesOf(owner));
         } catch (RuntimeException e) {
             errorLabel.setText("Could not load the owner's warehouses.");
-            e.printStackTrace();
+            log.error("Could not load the owner's warehouses.", e);
         }
     }
 
@@ -213,9 +205,9 @@ public class ReportController {
             return;
         }
 
-        User viewer = UserSession.getCurrentUser();
+        User viewer = authService.requireUser();
         try {
-            Summary summary = reportService.getSummary(from, to, viewer);
+            Summary summary = reportService.getSummary(from, to);
             contractsLabel.setText(String.valueOf(summary.contracts()));
             revenueLabel.setText(money(summary.revenue()));
             commissionLabel.setText(money(summary.commission()));
@@ -223,13 +215,13 @@ public class ReportController {
             occupancyDetailsLabel.setText("Rented now: " + summary.rentedWarehouses()
                     + " of " + summary.totalWarehouses());
 
-            agentTable.getItems().setAll(reportService.getAgentReport(from, to, viewer));
-            warehouseTable.getItems().setAll(reportService.getWarehouseReport(from, to, viewer));
-            contractTable.getItems().setAll(reportService.getContracts(from, to, viewer));
-            availableTable.getItems().setAll(reportService.getAvailableWarehouses(viewer));
+            agentTable.getItems().setAll(reportService.getAgentReport(from, to));
+            warehouseTable.getItems().setAll(reportService.getWarehouseReport(from, to));
+            contractTable.getItems().setAll(reportService.getContracts(from, to));
+            availableTable.getItems().setAll(reportService.getAvailableWarehouses());
 
             Owner selected = ownerCombo.getValue();
-            ownerCombo.getItems().setAll(reportService.getOwnersFor(viewer));
+            ownerCombo.getItems().setAll(reportService.getOwners());
             ownerCombo.setDisable(viewer instanceof Owner);
             ownerCombo.setValue(viewer instanceof Owner ? ownerCombo.getItems().get(0)
                     : ownerCombo.getItems().stream().filter(o -> selected != null && o.getId().equals(selected.getId()))
@@ -237,13 +229,13 @@ public class ReportController {
             showOwnerWarehouses(ownerCombo.getValue());
 
             Tenant chosen = tenantCombo.getValue();
-            tenantCombo.getItems().setAll(reportService.getTenantsFor(viewer));
+            tenantCombo.getItems().setAll(reportService.getTenants());
             tenantCombo.setValue(tenantCombo.getItems().stream()
                     .filter(t -> chosen != null && t.getId().equals(chosen.getId())).findFirst().orElse(null));
             showTenantHistory(tenantCombo.getValue());
         } catch (RuntimeException e) {
             errorLabel.setText("Could not load the report.");
-            e.printStackTrace();
+            log.error("Could not load the report.", e);
         }
     }
 

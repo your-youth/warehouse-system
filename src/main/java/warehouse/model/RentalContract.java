@@ -1,6 +1,8 @@
 package warehouse.model;
 
 import jakarta.persistence.*;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 
@@ -30,8 +32,8 @@ public class RentalContract {
     @Column(name = "end_date", nullable = false)
     private LocalDate endDate;
 
-    @Column(name = "price_per_month", nullable = false)
-    private double pricePerMonth;
+    @Column(name = "price_per_month", nullable = false, precision = 10, scale = 2)
+    private BigDecimal pricePerMonth;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 10)
@@ -57,12 +59,13 @@ public class RentalContract {
         return Math.max(1, ChronoUnit.MONTHS.between(startDate, endDate));
     }
 
-    public double getTotalPrice() {
-        return pricePerMonth * getMonths();
+    public BigDecimal getTotalPrice() {
+        return pricePerMonth.multiply(BigDecimal.valueOf(getMonths())).setScale(2, RoundingMode.HALF_UP);
     }
 
-    public double getAgentCommission() {
-        return getTotalPrice() * agent.getFee() / 100;
+    public BigDecimal getAgentCommission() {
+        return getTotalPrice().multiply(BigDecimal.valueOf(agent.getFee()))
+                .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
     }
 
     public Long getId() { return id; }
@@ -82,8 +85,8 @@ public class RentalContract {
     public LocalDate getEndDate() { return endDate; }
     public void setEndDate(LocalDate endDate) { this.endDate = endDate; }
 
-    public double getPricePerMonth() { return pricePerMonth; }
-    public void setPricePerMonth(double price) { this.pricePerMonth = price; }
+    public BigDecimal getPricePerMonth() { return pricePerMonth; }
+    public void setPricePerMonth(BigDecimal price) { this.pricePerMonth = price; }
 
     public ContractStatus getStatus() { return status; }
     public void setStatus(ContractStatus status) { this.status = status; }

@@ -1,22 +1,22 @@
 package warehouse.dao;
 
 import org.hibernate.Session;
+import org.hibernate.SessionFactory;
 import warehouse.model.Notification;
 import warehouse.model.NotificationType;
 import warehouse.model.RentalContract;
 import warehouse.model.User;
-import warehouse.util.HibernateUtil;
 
 import java.util.List;
 
 public class NotificationDao extends GenericDao<Notification> {
 
-    public NotificationDao() {
-        super(Notification.class);
+    public NotificationDao(SessionFactory sessionFactory) {
+        super(Notification.class, sessionFactory);
     }
 
     public List<Notification> findByRecipient(User user) {
-        try (Session session = HibernateUtil.getSessionFactory().openSession()) {
+        try (Session session = sessionFactory.openSession()) {
             return session.createQuery(
                             "from Notification n where n.recipient.id = :userId order by n.createdAt desc",
                             Notification.class)
@@ -26,7 +26,7 @@ public class NotificationDao extends GenericDao<Notification> {
     }
 
     public long countUnread(User user) {
-        try (Session session = HibernateUtil.getSessionFactory().openSession()) {
+        try (Session session = sessionFactory.openSession()) {
             return session.createQuery(
                             "select count(n) from Notification n where n.recipient.id = :userId and n.read = false",
                             Long.class)
@@ -36,7 +36,7 @@ public class NotificationDao extends GenericDao<Notification> {
     }
 
     public boolean exists(User user, NotificationType type, RentalContract contract) {
-        try (Session session = HibernateUtil.getSessionFactory().openSession()) {
+        try (Session session = sessionFactory.openSession()) {
             Long count = session.createQuery(
                             "select count(n) from Notification n where n.recipient.id = :userId"
                                     + " and n.type = :type and n.contract.id = :contractId",

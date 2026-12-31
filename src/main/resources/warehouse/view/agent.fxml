@@ -27,6 +27,7 @@
             </VBox>
             <Region HBox.hgrow="ALWAYS"/>
             <Button text="Refresh" onAction="#handleRefresh"/>
+            <Button text="Change password" onAction="#handleChangePassword"/>
             <Button text="Log out" onAction="#handleLogout"/>
         </HBox>
     </top>

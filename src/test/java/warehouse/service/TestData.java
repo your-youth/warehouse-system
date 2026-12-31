@@ -2,9 +2,12 @@ package warehouse.service;
 
 import warehouse.model.Agent;
 import warehouse.model.Owner;
+import warehouse.model.Role;
+import warehouse.model.User;
 import warehouse.model.Warehouse;
 
 import java.lang.reflect.Field;
+import java.math.BigDecimal;
 
 final class TestData {
 
@@ -41,7 +44,21 @@ final class TestData {
 
     static Warehouse warehouse(long id, Owner owner, double price) {
         Warehouse warehouse = withId(new Warehouse("Warehouse " + id, 250, owner), id);
-        warehouse.setPricePerMonth(price);
+        warehouse.setPricePerMonth(BigDecimal.valueOf(price));
         return warehouse;
+    }
+
+    static User admin() {
+        return withId(new User("admin", "hash", Role.ADMIN), 99);
+    }
+
+    // An AuthService where this user is already logged in
+    static AuthService loggedIn(User user) {
+        return new AuthService(null) {
+            @Override
+            public User getCurrentUser() {
+                return user;
+            }
+        };
     }
 }
